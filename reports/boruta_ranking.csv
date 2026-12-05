@@ -1,0 +1,11 @@
+feature,decision,boruta_rank,rf_importance,iv,predictive_power
+cibil_score,Confirmed,1,0.8434312362907682,6.46009,Muy fuerte / revisar
+loan_term,Confirmed,1,0.04762818962671441,0.17361,Medio
+loan_income_ratio,Confirmed,1,0.04092265716672484,0.04016,Débil
+annual_installment_to_income,Confirmed,1,0.033109062009427724,0.17638,Medio
+loan_to_asset_ratio,Confirmed,1,0.013121907051164134,0.02331,Débil
+total_asset,Confirmed,1,0.007228871772797554,0.01724,No predictivo
+asset_to_income_ratio,Tentative,2,0.007061082214028421,0.01308,No predictivo
+no_of_dependents,Rejected,3,0.003753501468058335,0.00074,No predictivo
+self_employed,Rejected,4,0.0020982267623530435,0.0001,No predictivo
+education,Rejected,5,0.00164526563796331,5e-05,No predictivo

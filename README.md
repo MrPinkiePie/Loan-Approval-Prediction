@@ -1,42 +1,151 @@
-# 🏦 End-to-End Loan Scoring Pipeline: Modular Feature Engineering & MLOps
+# 🏦 End-to-End Credit Scoring & MLOps Pipeline (Loan Approval Prediction)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/drive/1kG1FinQY_8z0tHSCShVfcaT5boDGvTsP?usp=sharing)
+Sistema modular de **Credit Scoring** bajo arquitectura **Cookiecutter Data Science** y **MLOps** para predicción de aprobación/rechazo de créditos. Preserva y robustece los transformadores personalizados de Scikit-Learn (**`RatioGenerator`**, **`TotalAssetsGenerator`**, **`WoeGenerator`** con *Weight of Evidence / Information Value*) e integra un **EDA estadístico robusto**, **selección de características con Boruta**, **optimización bayesiana con Optuna** (incluyendo `woe_bins` dentro de CV sin *data leakage*), **SHAP**, **MLflow**, **FastAPI**, **Docker / Docker Compose** y **GitHub Actions CI**.
 
-## 📌 Descripción del Proyecto
-Este repositorio presenta la implementación de un sistema de **Credit Scoring** utilizando una arquitectura de Pipeline robusta en Python. El proyecto nace de un desafío común en el mundo real: trabajar con **datos sintéticos de baja capacidad discriminatoria**, donde el éxito no depende solo del algoritmo, sino de la calidad del preprocesamiento y la ingeniería de variables.
+---
 
-El objetivo principal es demostrar la creación de un flujo de trabajo automatizado, modular y libre de *Data Leakage*, escalable a entornos de producción.
+## 📁 Estructura del Proyecto (Cookiecutter Data Science)
 
-## 🛠️ Innovaciones Técnicas
+```text
+Loan-Approval-Prediction/
+├── .github/workflows/
+│   └── mlops-ci.yml                  # CI/CD: pytest + validación de build Docker
+├── data/
+│   ├── raw/                          # Dataset crudo (loan_approval_dataset.csv)
+│   ├── interim/                      # Datos intermedios
+│   └── processed/                    # Splits estratificados train/test limpios
+├── notebooks/
+│   └── 01_eda_robusto.ipynb          # EDA estadístico, outliers, WoE/IV e interacciones
+├── src/
+│   ├── __init__.py
+│   ├── config.py                     # Rutas, semillas, parámetros WoE, Boruta y Optuna
+│   ├── utils.py                      # Limpieza estructural, logging y persistencia
+│   ├── features.py                   # RatioGenerator, TotalAssetsGenerator, CreditRatiosGenerator, WoeGenerator, ColumnSelector
+│   ├── seleccion.py                  # Selección formal con Boruta en espacio WoE + gráfico IV
+│   ├── optimizar.py                  # Optuna (TPE) optimizando woe_bins + Logistic Regression / XGBoost
+│   ├── evaluar.py                    # Métricas Credit Scoring (ROC-AUC, PR-AUC, Gini, KS, F1) + SHAP
+│   ├── entrenar.py                   # CLI end-to-end de entrenamiento + registro en MLflow
+│   └── api.py                        # API REST de Credit Scoring (FastAPI + Pydantic)
+├── tests/
+│   └── test_pipeline.py              # Pruebas unitarias (clone de WoE, features y API FastAPI)
+├── models/
+│   ├── best_credit_pipeline.joblib   # Pipeline completo serializado (FE -> WoE -> Boruta -> Modelo)
+│   └── selected_features.json        # Variables confirmadas por Boruta
+├── reports/
+│   ├── woe_iv_summary.csv            # Information Value (IV) y poder predictivo por variable
+│   ├── boruta_ranking.csv            # Ranking combinado Boruta + RF Importance + IV
+│   ├── metrics_summary.json          # Métricas completas e hiperparámetros óptimos
+│   └── figures/                      # Gráficos del EDA, Boruta/IV, Optuna, ROC/PR y SHAP
+├── Dockerfile                        # Imagen reproducible (entrenamiento e inferencia)
+├── docker-compose.yml                # Orquestación MLOps: MLflow + Trainer + FastAPI
+├── pyproject.toml
+├── requirements.txt
+└── README.md
+```
 
-### 1. Arquitectura de Pipeline Modular
-En lugar de scripts lineales, el proyecto utiliza `Pipeline` y `ColumnTransformer` de **Scikit-Learn** para orquestar:
-* **Ingeniería de Ratios:** Generación automática de métricas financieras (ej. Loan-to-Income).
-* **Agregación de Activos:** Consolidación de múltiples fuentes de patrimonio en una sola variable robusta (`total_asset`).
-* **Tratamiento de Texto:** Limpieza y normalización de variables categóricas.
+---
 
-### 2. Framework de Weight of Evidence (WoE) & IV
-Se desarrolló un transformador personalizado (`WoeGenerator`) que:
-* **Automatiza el Binning:** Discretiza variables numéricas basándose en cuantiles.
-* **Previene el Data Leakage:** Aprende los límites de los intervalos (*bin edges*) en el entrenamiento y los aplica estrictamente en la inferencia.
-* **Selección de Variables:** Implementa un filtro basado en **Information Value (IV)** para descartar automáticamente variables con ruido estadístico, optimizando la parsimonia del modelo.
+## 🔬 Metodología y Mejoras Técnicas
 
-### 3. Manejo de Datos con Baja Señal
-Ante un dataset con distribuciones altamente solapadas, se aplicaron técnicas de **Econometría y Machine Learning** para extraer señal:
-* Uso de `class_weight='balanced'` para manejar el desbalance de clases.
-* Transformación logarítmica de cuotas para linealizar la relación con el default.
+1. **EDA Estadístico Robusto (`notebooks/01_eda_robusto.ipynb`):**
+   - Auditoría de calidad (4,269 solicitudes, 0 nulos, 0 duplicados, detección de valores negativos en `residential_assets_value` y naturaleza sintética uniforme de ingresos).
+   - Pruebas **Mann-Whitney U** (numéricas) y **Chi-cuadrado + V de Cramér** (categóricas), mapas de calor (`cibil_score × loan_term`) y diagnóstico de **WoE / IV**.
+2. **Transformadores Personalizados Scikit-Learn (`src/features.py`):**
+   - Se preservan y endurecen **`RatioGenerator`**, **`TotalAssetsGenerator`** y **`WoeGenerator`** (`BaseEstimator`, `TransformerMixin`) con compatibilidad completa con `sklearn.base.clone()`, `ColumnTransformer(..., verbose_feature_names_out=False)` y `Pipeline`.
+   - Se añade **`CreditRatiosGenerator`** con ratios financieros clave de riesgo: `annual_installment_to_income` (proxy DSTI, **2.º mayor IV = 0.176**), `loan_to_asset_ratio` y `asset_to_income_ratio`.
+3. **Selección de Características con Boruta + IV (`src/seleccion.py`):**
+   - De **10** variables en espacio WoE, Boruta seleccionó **7** (`cibil_score`, `loan_term`, `loan_income_ratio`, `annual_installment_to_income`, `loan_to_asset_ratio`, `total_asset`, `asset_to_income_ratio`) y descartó las 3 variables de ruido (`no_of_dependents`, `self_employed`, `education`, todas con IV < 0.001).
+4. **Optimización Bayesiana con Optuna (`src/optimizar.py`):**
+   - Optimiza simultáneamente `woe_bins` (dentro de cada fold de `StratifiedKFold`, **cero *data leakage***) y los hiperparámetros de **Regresión Logística** (estándar regulatorio Basilea / IFRS 9) y **XGBoost**.
 
-## 📈 Resultados
-A pesar de la naturaleza limitada de la data, la arquitectura de procesamiento permitió que una **Regresión Logística** (modelo altamente interpretable y estándar en Basilea/IFRS9) alcanzara niveles de desempeño competitivos:
+---
 
-* **Accuracy:** 96%
-* **F1-Score (Rejected):** 0.95
-* **Variables Clave:** `cibil_score`, `loan_income_ratio`, `total_asset`.
+## 📊 Resultados de Credit Scoring (Test Set Estratificado, n = 854)
 
-## 🚀 Cómo usar este Repositorio
-1. Clona el repositorio.
-2. Abre el notebook en Google Colab mediante el badge superior.
-3. Asegúrate de tener instaladas las dependencias: `scikit-learn >= 1.2`, `pandas`, `numpy`.
+| Modelo (WoE + Boruta + Optuna) | Accuracy | F1 (Rejected) | Recall | Precision | ROC-AUC | Gini | KS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Logistic Regression** *(Ganador F1 & KS)* | **98.7%** | **98.3%** | 97.8% | **98.8%** | 0.9943 | 0.9886 | **0.9764** |
+| **XGBoost** | 98.5% | 98.0% | **98.8%** | 97.3% | **0.9968** | **0.9937** | 0.9738 |
+| *Versión original (LogReg + WoE manual)* | *96.0%* | *95.0%* | *96.0%* | *94.0%* | *—* | *—* | *—* |
 
-## 👤 Autor
-**Luis Mauricio** *Estudiante de Economía - UNMSM* *Interesado en Data Science, Econometría y MLOps.*
+> **Conclusión de Negocio:** La **Regresión Logística** sobre espacio **WoE** optimizado con **Boruta + Optuna** (`woe_bins=12`) alcanza **98.7% de Accuracy**, **98.3% de F1-Score** y **KS = 0.9764**, superando a XGBoost en F1/KS y manteniendo interpretabilidad total exigida por regulación financiera (Basilea / IFRS 9).
+
+---
+
+## 📈 Visualizaciones Destacadas
+
+### Selección Boruta e Information Value (IV)
+![Selección Boruta e Information Value](reports/figures/boruta_iv_selection.png)
+
+### Curvas ROC y Precision-Recall
+![Curvas ROC y Precision-Recall](reports/figures/roc_pr_curves.png)
+
+### Interpretabilidad SHAP (Espacio WoE)
+![SHAP Summary Plot](reports/figures/shap_summary.png)
+
+---
+
+## ⚙️ Arquitectura MLOps (Docker + MLflow + FastAPI + GitHub Actions)
+
+```mermaid
+flowchart LR
+    A["Dataset Crudo (data/raw)"] --> B["Trainer Container (src/entrenar.py)"]
+    B -->|"FE + WoE/IV + Boruta + Optuna + SHAP"| C["MLflow Server (:5000)"]
+    B -->|"best_credit_pipeline.joblib"| D["Volumen Compartido (models/)"]
+    D --> E["FastAPI Credit Scoring (:8000)"]
+    E -->|"GET /health, POST /predict, /predict/batch"| F["Sistema de Originación"]
+    G["GitHub Actions (mlops-ci.yml)"] -->|"pytest + docker build"| E
+```
+
+### Levantar el entorno MLOps con Docker Compose
+
+```bash
+# 1. Levantar MLflow UI (http://localhost:5000) y la API FastAPI (http://localhost:8000/docs)
+docker compose up --build -d
+
+# 2. (Opcional) Re-entrenar el pipeline en contenedor registrando experimento y artefactos en MLflow
+docker compose --profile train run --rm trainer
+
+# 3. Evaluar una solicitud de crédito vía REST
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{
+    "no_of_dependents": 2,
+    "education": "Graduate",
+    "self_employed": "No",
+    "income_annum": 9600000,
+    "loan_amount": 29900000,
+    "loan_term": 12,
+    "cibil_score": 778,
+    "residential_assets_value": 2400000,
+    "commercial_assets_value": 17600000,
+    "luxury_assets_value": 22700000,
+    "bank_asset_value": 8000000
+  }'
+```
+
+---
+
+## 🚀 Ejecución Local (sin Docker)
+
+```bash
+# 1. Clonar e instalar dependencias
+git clone https://github.com/MrPinkiePie/Loan-Approval-Prediction.git
+cd Loan-Approval-Prediction
+pip install -r requirements.txt
+
+# 2. Entrenar pipeline completo (WoE/IV + Boruta + Optuna + SHAP)
+python -m src.entrenar --n-trials 30
+
+# 3. Ejecutar pruebas automatizadas
+pytest -v tests/
+
+# 4. Levantar la API localmente
+uvicorn src.api:app --reload --port 8000
+```
+
+Para revisar el EDA completo, abre [notebooks/01_eda_robusto.ipynb](notebooks/01_eda_robusto.ipynb).
+
+---
+
+*Autor: Luis Mauricio Aguirre Stornaiuolo — [LinkedIn](https://www.linkedin.com/in/mauriciostornaiuolope)*

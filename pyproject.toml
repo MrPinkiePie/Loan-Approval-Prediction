@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loan-approval-prediction"
+version = "2.0.0"
+description = "Credit Scoring MLOps Pipeline con WoE/IV, Boruta, Optuna, Logistic Regression, XGBoost, SHAP, MLflow y FastAPI."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Luis Mauricio Aguirre Stornaiuolo" }
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

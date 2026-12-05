@@ -1,0 +1,11 @@
+feature,iv,predictive_power,kept_by_iv
+cibil_score,6.46009,Muy fuerte / revisar,True
+annual_installment_to_income,0.17638,Medio,True
+loan_term,0.17361,Medio,True
+loan_income_ratio,0.04016,Débil,True
+loan_to_asset_ratio,0.02331,Débil,True
+total_asset,0.01724,No predictivo,True
+asset_to_income_ratio,0.01308,No predictivo,True
+no_of_dependents,0.00074,No predictivo,True
+self_employed,0.0001,No predictivo,True
+education,5e-05,No predictivo,True

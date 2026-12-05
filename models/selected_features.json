@@ -1,0 +1,11 @@
+{
+  "selected_features": [
+    "cibil_score",
+    "loan_term",
+    "loan_income_ratio",
+    "annual_installment_to_income",
+    "loan_to_asset_ratio",
+    "total_asset",
+    "asset_to_income_ratio"
+  ]
+}
