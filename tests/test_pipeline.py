@@ -8,6 +8,31 @@ from sklearn.base import clone
 
 from src.api import app
 from src.features import WoeGenerator, build_feature_engineering_transformer
+from src.negocio import (
+    compute_dynamic_lgd,
+    estimate_good_loan_profit,
+    evaluate_credit_policy,
+    optimize_ifrs9_threshold,
+)
+
+
+def test_ifrs9_cost_engine_and_stress_test() -> None:
+    df = pd.DataFrame([_sample_application(800), _sample_application(350)])
+    y = [0, 1]
+    pds = [0.05, 0.90]
+    ead = df["loan_amount"].to_numpy()
+    lgd_base = compute_dynamic_lgd(df, stress=False)
+    lgd_stress = compute_dynamic_lgd(df, stress=True)
+    assert (lgd_stress >= lgd_base).all()
+
+    profit = estimate_good_loan_profit(df)
+    tau, curve = optimize_ifrs9_threshold(y, pds, ead, lgd_base, profit)
+    assert 0.05 <= tau <= 0.95
+    assert not curve.empty
+
+    kpis = evaluate_credit_policy(y, pds, ead, lgd_base, profit, threshold=tau)
+    assert kpis["default_loss_avoided_pct"] == 100.0
+    assert kpis["net_portfolio_profit"] > 0
 
 
 def _sample_application(cibil: int = 778) -> dict:

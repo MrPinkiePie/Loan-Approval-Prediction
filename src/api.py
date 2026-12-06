@@ -17,15 +17,23 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from src.config import MODELS_DIR
+from src.config import IFRS9_BUSINESS_CONFIG, MODELS_DIR
+from src.negocio import compute_dynamic_lgd
 from src.utils import load_model, setup_logger
 
 logger = setup_logger("api")
 
 MODEL_PATH = MODELS_DIR / "best_credit_pipeline.joblib"
 FEATURES_PATH = MODELS_DIR / "selected_features.json"
+POLICY_PATH = MODELS_DIR / "decision_policy.json"
 
-_state: dict = {"pipeline": None, "selected_features": []}
+_state: dict = {
+    "pipeline": None,
+    "selected_features": [],
+    "optimal_threshold_base": 0.50,
+    "optimal_threshold_stress": 0.50,
+    "assumptions": IFRS9_BUSINESS_CONFIG,
+}
 
 
 class LoanApplicationInput(BaseModel):
@@ -52,6 +60,9 @@ class LoanDecisionResponse(BaseModel):
     decision: Literal["Approved", "Rejected"]
     rejection_probability: float
     approval_probability: float
+    optimal_threshold_used: float
+    lgd_estimated: float
+    expected_loss_ifrs9: float
     risk_band: Literal["Bajo", "Medio", "Alto"]
 
 
@@ -61,7 +72,9 @@ class BatchLoanResponse(BaseModel):
 
 
 def _load_artifacts(
-    model_path: Path = MODEL_PATH, features_path: Path = FEATURES_PATH
+    model_path: Path = MODEL_PATH,
+    features_path: Path = FEATURES_PATH,
+    policy_path: Path = POLICY_PATH,
 ) -> None:
     if not model_path.exists():
         logger.warning(
@@ -73,9 +86,16 @@ def _load_artifacts(
     if features_path.exists():
         with open(features_path, "r", encoding="utf-8") as f:
             _state["selected_features"] = json.load(f).get("selected_features", [])
+    if policy_path.exists():
+        with open(policy_path, "r", encoding="utf-8") as f:
+            policy = json.load(f)
+            _state["optimal_threshold_base"] = float(policy.get("optimal_threshold_base", 0.50))
+            _state["optimal_threshold_stress"] = float(policy.get("optimal_threshold_stress", 0.50))
+            _state["assumptions"] = policy.get("assumptions", IFRS9_BUSINESS_CONFIG)
     logger.info(
-        "Pipeline de Credit Scoring cargado (%d features WoE seleccionadas por Boruta).",
+        "Pipeline de Credit Scoring cargado (%d features WoE, umbral IFRS 9 base=%.2f).",
         len(_state["selected_features"]),
+        _state["optimal_threshold_base"],
     )
 
 
@@ -108,8 +128,27 @@ def health_check() -> dict:
         "status": "ok" if loaded else "degraded",
         "model_loaded": loaded,
         "selected_features": _state["selected_features"],
+        "optimal_threshold_base": _state["optimal_threshold_base"],
+        "optimal_threshold_stress": _state["optimal_threshold_stress"],
         "version": app.version,
     }
+
+
+def _build_decision(row_df: pd.DataFrame, prob_rejected: float) -> LoanDecisionResponse:
+    tau = _state["optimal_threshold_base"]
+    lgd = float(compute_dynamic_lgd(row_df, _state["assumptions"], stress=False)[0])
+    ead = float(row_df["loan_amount"].iloc[0])
+    el = prob_rejected * lgd * ead
+    decision: Literal["Approved", "Rejected"] = "Rejected" if prob_rejected >= tau else "Approved"
+    return LoanDecisionResponse(
+        decision=decision,
+        rejection_probability=round(prob_rejected, 4),
+        approval_probability=round(1.0 - prob_rejected, 4),
+        optimal_threshold_used=round(tau, 4),
+        lgd_estimated=round(lgd, 4),
+        expected_loss_ifrs9=round(el, 2),
+        risk_band=_risk_band(prob_rejected),
+    )
 
 
 @app.post("/predict", response_model=LoanDecisionResponse)
@@ -121,13 +160,7 @@ def predict_single(application: LoanApplicationInput) -> LoanDecisionResponse:
         )
     df_in = pd.DataFrame([application.model_dump()])
     prob_rejected = float(_state["pipeline"].predict_proba(df_in)[0, 1])
-    decision: Literal["Approved", "Rejected"] = "Rejected" if prob_rejected >= 0.5 else "Approved"
-    return LoanDecisionResponse(
-        decision=decision,
-        rejection_probability=round(prob_rejected, 4),
-        approval_probability=round(1.0 - prob_rejected, 4),
-        risk_band=_risk_band(prob_rejected),
-    )
+    return _build_decision(df_in, prob_rejected)
 
 
 @app.post("/predict/batch", response_model=BatchLoanResponse)
@@ -137,15 +170,11 @@ def predict_batch(payload: BatchLoanRequest) -> BatchLoanResponse:
             status_code=503,
             detail="Pipeline no cargado. Ejecuta el servicio trainer o 'python -m src.entrenar'.",
         )
-    df_in = pd.DataFrame([a.model_dump() for a in payload.applications])
+    records = [a.model_dump() for a in payload.applications]
+    df_in = pd.DataFrame(records)
     probs = _state["pipeline"].predict_proba(df_in)[:, 1]
     decisions = [
-        LoanDecisionResponse(
-            decision="Rejected" if float(p) >= 0.5 else "Approved",
-            rejection_probability=round(float(p), 4),
-            approval_probability=round(1.0 - float(p), 4),
-            risk_band=_risk_band(float(p)),
-        )
-        for p in probs
+        _build_decision(df_in.iloc[[i]], float(p))
+        for i, p in enumerate(probs)
     ]
     return BatchLoanResponse(total=len(decisions), decisions=decisions)
