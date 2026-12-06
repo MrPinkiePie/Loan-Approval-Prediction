@@ -24,12 +24,14 @@ Loan-Approval-Prediction/
 │   ├── seleccion.py                  # Selección formal con Boruta en espacio WoE + gráfico IV
 │   ├── optimizar.py                  # Optuna (TPE) optimizando woe_bins + Logistic Regression / XGBoost
 │   ├── evaluar.py                    # Métricas Credit Scoring (ROC-AUC, PR-AUC, Gini, KS, F1) + SHAP
+│   ├── negocio.py                    # Motor IFRS 9 (EL = PD×LGD×EAD), matriz de costos y stress test
 │   ├── entrenar.py                   # CLI end-to-end de entrenamiento + registro en MLflow
-│   └── api.py                        # API REST de Credit Scoring (FastAPI + Pydantic)
+│   └── api.py                        # API REST de Credit Scoring con umbral óptimo y EL IFRS 9 (FastAPI)
 ├── tests/
-│   └── test_pipeline.py              # Pruebas unitarias (clone de WoE, features y API FastAPI)
+│   └── test_pipeline.py              # Pruebas unitarias (WoE, motor IFRS 9 y API FastAPI)
 ├── models/
 │   ├── best_credit_pipeline.joblib   # Pipeline completo serializado (FE -> WoE -> Boruta -> Modelo)
+│   ├── decision_policy.json          # Punto de corte óptimo IFRS 9 (base y estrés) y KPIs
 │   └── selected_features.json        # Variables confirmadas por Boruta
 ├── reports/
 │   ├── woe_iv_summary.csv            # Information Value (IV) y poder predictivo por variable
@@ -69,6 +71,23 @@ Loan-Approval-Prediction/
 | *Versión original (LogReg + WoE manual)* | *96.0%* | *95.0%* | *96.0%* | *94.0%* | *—* | *—* | *—* |
 
 > **Conclusión de Negocio:** La **Regresión Logística** sobre espacio **WoE** optimizado con **Boruta + Optuna** (`woe_bins=12`) alcanza **98.7% de Accuracy**, **98.3% de F1-Score** y **KS = 0.9764**, superando a XGBoost en F1/KS y manteniendo interpretabilidad total exigida por regulación financiera (Basilea / IFRS 9).
+
+---
+
+## 💰 KPIs Económicos IFRS 9 (`EL = PD × LGD × EAD`), Matriz de Costos y Stress Test
+
+Dado que el dataset es sintético y presenta alta separabilidad estadística, se implementó un **motor de decisión financiera** (`src/negocio.py`) que traduce las probabilidades de incumplimiento (`PD`) a rentabilidad neta de cartera:
+- **EAD:** `loan_amount` real de cada solicitud.
+- **LGD dinámica:** función de la cobertura colateral (`total_asset / loan_amount`), acotada entre **25% y 75%**.
+- **Optimización sin *data leakage*:** el punto de corte óptimo ($\tau^* = 0.43$) se calibra sobre probabilidades *out-of-fold* en entrenamiento maximizando la utilidad neta esperada, y se evalúa en Test tanto en **Escenario Base** como en **Escenario de Estrés Macroeconómico** (-30% en valor de garantías y +10 pp de severidad LGD).
+
+| Política de Decisión (Test Set, n = 854) | Umbral ($\tau$) | Tasa de Aprobación | EL / EAD (%) | Pérdida por Default Evitada | Margen Neto / EAD | Utilidad Neta de Cartera |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Corte Estándar (Base)** | 0.50 | 62.6% | 0.69% | 98.47% | 7.67% | 625.34 M |
+| **Corte Económico Óptimo (Base)** | **0.43** | **62.4%** | **0.67%** | **98.47%** | **7.70%** | **624.75 M** |
+| **Corte Económico en Estrés** *(-30% garantías, +10pp LGD)* | **0.43** | **62.4%** | **1.12%** | **98.49%** | **7.54%** | **612.19 M** |
+
+![Optimización Económica IFRS 9 Base y Estrés](reports/figures/ifrs9_cost_threshold_optimization.png)
 
 ---
 
