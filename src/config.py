@@ -70,3 +70,19 @@ OPTUNA_CONFIG = {
 }
 
 MODEL_CANDIDATES = ["logistic_regression", "xgboost"]
+
+# Parámetros económicos IFRS 9 (EL = PD * LGD * EAD) y Matriz de Costos Crediticios
+IFRS9_BUSINESS_CONFIG = {
+    "annual_net_spread": 0.032,        # Margen financiero neto anual sobre saldo promedio (3.2%)
+    "effective_duration_cap": 5.0,     # Horizonte financiero efectivo descontado máximo (años)
+    "avg_balance_factor": 0.55,        # Factor de saldo promedio amortizable
+    "lgd_min": 0.25,                   # LGD piso con cobertura colateral >= 1.5x (25%)
+    "lgd_max": 0.75,                   # LGD techo con cobertura colateral <= 0.5x (75%)
+    "collateral_full_coverage": 1.5,
+    "collateral_low_coverage": 0.5,
+    "stress_collateral_haircut": 0.30, # Escenario estrés: caída del 30% en valor de garantías
+    "stress_lgd_addon": 0.10,          # Escenario estrés: +10 pp adicionales de severidad LGD
+    "threshold_grid_min": 0.05,
+    "threshold_grid_max": 0.95,
+    "threshold_grid_steps": 91,
+}

@@ -21,10 +21,12 @@ import argparse
 import os
 from typing import Any
 
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_test_split
 
 from src.config import (
+    CV_FOLDS,
     FIGURES_DIR,
+    IFRS9_BUSINESS_CONFIG,
     MODEL_CANDIDATES,
     MODELS_DIR,
     OPTUNA_CONFIG,
@@ -43,6 +45,13 @@ from src.evaluar import (
     plot_shap_summary,
 )
 from src.features import WoeGenerator, build_feature_engineering_transformer
+from src.negocio import (
+    compute_dynamic_lgd,
+    estimate_good_loan_profit,
+    evaluate_credit_policy,
+    optimize_ifrs9_threshold,
+    plot_ifrs9_threshold_curves,
+)
 from src.optimizar import build_scoring_pipeline, optimize_model_optuna
 from src.seleccion import run_boruta_selection
 from src.utils import (
@@ -112,6 +121,7 @@ def _log_to_mlflow(mlflow_uri: str, summary: dict[str, Any], best_pipeline: Any)
         m = best_info["test_metrics"]
 
         with mlflow.start_run(run_name=f"woe_boruta_optuna_{best_model_name}"):
+            ifrs9_opt = summary.get("ifrs9_business_kpis", {}).get("optimal_threshold_base", {})
             mlflow.log_params(
                 {
                     "best_model": best_model_name,
@@ -119,6 +129,7 @@ def _log_to_mlflow(mlflow_uri: str, summary: dict[str, Any], best_pipeline: Any)
                     "optuna_n_trials": summary["optuna_n_trials"],
                     "use_boruta": summary["use_boruta"],
                     "n_features_selected": summary["n_features_selected"],
+                    "optimal_threshold_base": ifrs9_opt.get("threshold", 0.5),
                     **best_info["best_params"],
                 }
             )
@@ -133,6 +144,9 @@ def _log_to_mlflow(mlflow_uri: str, summary: dict[str, Any], best_pipeline: Any)
                     "test_pr_auc": m["pr_auc"],
                     "test_gini": m["gini"],
                     "test_ks": m["ks_statistic"],
+                    "ifrs9_net_portfolio_profit": ifrs9_opt.get("net_portfolio_profit", 0.0),
+                    "ifrs9_el_to_ead_pct": ifrs9_opt.get("el_to_ead_pct", 0.0),
+                    "ifrs9_default_loss_avoided_pct": ifrs9_opt.get("default_loss_avoided_pct", 0.0),
                 }
             )
             for fig_path in FIGURES_DIR.glob("*.png"):
@@ -271,12 +285,118 @@ def run_training_pipeline(
     best_pipeline = pipelines_by_model[best_model_name]
 
     logger.info(
-        "6/6 Modelo ganador: '%s' (F1=%.4f, ROC-AUC=%.4f, Gini=%.4f, KS=%.4f)",
+        "6/7 Modelo ganador: '%s' (F1=%.4f, ROC-AUC=%.4f, Gini=%.4f, KS=%.4f)",
         best_model_name,
         results_by_model[best_model_name]["test_metrics"]["f1_score"],
         results_by_model[best_model_name]["test_metrics"]["roc_auc"],
         results_by_model[best_model_name]["test_metrics"]["gini"],
         results_by_model[best_model_name]["test_metrics"]["ks_statistic"],
+    )
+
+    # 7. Motor económico IFRS 9 (EL = PD * LGD * EAD) + Stress Test en OOF (sin data leakage)
+    logger.info("7/7 Optimizando punto de corte IFRS 9 (Escenario Base y Escenario Estrés)...")
+    skf_oof = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
+    oof_pipe = build_scoring_pipeline(
+        model_name=best_model_name,
+        params=results_by_model[best_model_name]["best_params"],
+        selected_features=selected_features,
+        random_state=RANDOM_STATE,
+    )
+    oof_pd = cross_val_predict(
+        oof_pipe, X_train, y_train, cv=skf_oof, method="predict_proba", n_jobs=-1
+    )[:, 1]
+
+    ead_tr = X_train["loan_amount"].to_numpy(dtype=float)
+    lgd_tr_base = compute_dynamic_lgd(X_train, stress=False)
+    lgd_tr_stress = compute_dynamic_lgd(X_train, stress=True)
+    profit_tr = estimate_good_loan_profit(X_train)
+
+    tau_base, _ = optimize_ifrs9_threshold(
+        y_train.to_numpy(), oof_pd, ead_tr, lgd_tr_base, profit_tr
+    )
+    tau_stress, _ = optimize_ifrs9_threshold(
+        y_train.to_numpy(), oof_pd, ead_tr, lgd_tr_stress, profit_tr
+    )
+
+    ead_te = X_test["loan_amount"].to_numpy(dtype=float)
+    lgd_te_base = compute_dynamic_lgd(X_test, stress=False)
+    lgd_te_stress = compute_dynamic_lgd(X_test, stress=True)
+    profit_te = estimate_good_loan_profit(X_test)
+    best_test_pd = probas_by_model[best_model_name]
+
+    _, base_curve_te = optimize_ifrs9_threshold(
+        y_test.to_numpy(), best_test_pd, ead_te, lgd_te_base, profit_te
+    )
+    _, stress_curve_te = optimize_ifrs9_threshold(
+        y_test.to_numpy(), best_test_pd, ead_te, lgd_te_stress, profit_te
+    )
+    plot_ifrs9_threshold_curves(base_curve_te, stress_curve_te, tau_base, tau_stress)
+
+    policy_all = evaluate_credit_policy(
+        y_test.to_numpy(), best_test_pd, ead_te, lgd_te_base, profit_te, threshold=1.01
+    )
+    policy_default = evaluate_credit_policy(
+        y_test.to_numpy(), best_test_pd, ead_te, lgd_te_base, profit_te, threshold=0.50
+    )
+    policy_base_opt = evaluate_credit_policy(
+        y_test.to_numpy(), best_test_pd, ead_te, lgd_te_base, profit_te, threshold=tau_base
+    )
+    policy_stress_opt = evaluate_credit_policy(
+        y_test.to_numpy(), best_test_pd, ead_te, lgd_te_stress, profit_te, threshold=tau_stress
+    )
+
+    profit_gain_vs_050 = round(
+        policy_base_opt["net_portfolio_profit"] - policy_default["net_portfolio_profit"], 2
+    )
+    profit_gain_vs_050_pct = (
+        round((profit_gain_vs_050 / abs(policy_default["net_portfolio_profit"])) * 100.0, 2)
+        if policy_default["net_portfolio_profit"] != 0
+        else 0.0
+    )
+
+    logger.info(
+        "     [IFRS 9 Base] τ=0.50 -> Utilidad=%.2fM | EL/EAD=%.2f%% | Pérdida Evitada=%.1f%%",
+        policy_default["net_portfolio_profit"] / 1e6,
+        policy_default["el_to_ead_pct"],
+        policy_default["default_loss_avoided_pct"],
+    )
+    logger.info(
+        "     [IFRS 9 Base] τ*=%.2f -> Utilidad=%.2fM (%+.2f%%) | EL/EAD=%.2f%% | Pérdida Evitada=%.1f%% | Aprobación=%.1f%%",
+        tau_base,
+        policy_base_opt["net_portfolio_profit"] / 1e6,
+        profit_gain_vs_050_pct,
+        policy_base_opt["el_to_ead_pct"],
+        policy_base_opt["default_loss_avoided_pct"],
+        policy_base_opt["approval_rate_pct"],
+    )
+    logger.info(
+        "     [IFRS 9 Estrés] τ*_stress=%.2f -> Utilidad=%.2fM | EL/EAD=%.2f%% | Pérdida Evitada=%.1f%%",
+        tau_stress,
+        policy_stress_opt["net_portfolio_profit"] / 1e6,
+        policy_stress_opt["el_to_ead_pct"],
+        policy_stress_opt["default_loss_avoided_pct"],
+    )
+
+    ifrs9_kpis = {
+        "assumptions": IFRS9_BUSINESS_CONFIG,
+        "optimal_threshold_base_oof": round(tau_base, 4),
+        "optimal_threshold_stress_oof": round(tau_stress, 4),
+        "approve_all_baseline": policy_all,
+        "default_threshold_050": policy_default,
+        "optimal_threshold_base": policy_base_opt,
+        "optimal_threshold_stress": policy_stress_opt,
+        "profit_gain_vs_050": profit_gain_vs_050,
+        "profit_gain_vs_050_pct": profit_gain_vs_050_pct,
+    }
+    save_json(
+        {
+            "optimal_threshold_base": round(tau_base, 4),
+            "optimal_threshold_stress": round(tau_stress, 4),
+            "assumptions": IFRS9_BUSINESS_CONFIG,
+            "test_kpis_base": policy_base_opt,
+            "test_kpis_stress": policy_stress_opt,
+        },
+        MODELS_DIR / "decision_policy.json",
     )
 
     save_model(best_pipeline, MODELS_DIR / "best_credit_pipeline.joblib")
@@ -292,6 +412,7 @@ def run_training_pipeline(
         "n_features_total": int(X_train_woe.shape[1]),
         "n_features_selected": len(selected_features),
         "selected_features": selected_features,
+        "ifrs9_business_kpis": ifrs9_kpis,
         "models": results_by_model,
     }
     save_json(summary, REPORTS_DIR / "metrics_summary.json")
